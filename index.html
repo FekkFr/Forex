@@ -679,6 +679,9 @@ function botLog(msg,cls='') {
   $('#botLog').innerHTML=botLogs.map(l=>'<div class="'+l.cls+'">'+l.t+' · '+l.msg+'</div>').join('');
 }
 
+let botWarnAt={};
+function botWarn(pi,msg){const k=pi+msg.slice(0,10);if(botWarnAt[k]&&Date.now()-botWarnAt[k]<60000)return;botWarnAt[k]=Date.now();botLog('\u26a0\ufe0f '+PAIRS[pi].sym+' signal refus\u00e9 : '+msg);}
+
 function updateBotStats() {
   $('#botTrades').textContent=botStats.trades;
   $('#botWr').textContent=botStats.trades>0?(botStats.wins/botStats.trades*100).toFixed(0)+'%':'—';
@@ -794,13 +797,13 @@ function botOpenPos(pairIdx,side,reason) {
   if(p.sym==='EUR/USD') marginEur=lots*100000/lev;
   else if(p.sym==='GBP/USD') marginEur=lots*100000*e.mid/(engines[0].mid||1)/lev;
   else marginEur=lots*100000/(engines[0].mid||1)/lev;
-  if(marginEur>balance*0.3) return false;
+  if(marginEur>balance*0.9){botWarn(pairIdx,'Marge insuffisante ('+marginEur.toFixed(0)+'\u20ac requis, '+balance.toFixed(0)+'\u20ac libres) \u2014 monte le levier');return false;}
 
   const atrPips=a.atr>0?(a.atr/p.pip):5;
   const spreadPips=p.spread;
   const dynSl=Math.max(6,Math.min(20,Math.round(atrPips*12)));
   const dynTp=Math.max(10,Math.min(35,Math.round(dynSl*1.7)));
-  if(dynTp<spreadPips*4) return false;
+  if(dynTp<spreadPips*4){botWarn(pairIdx,'TP trop petit vs spread');return false;}
 
   positions.push({ id:nextId++, pairIdx, sym:p.sym, side, lots, lev, entry, marginEur,
     openAt:new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',second:'2-digit'}),
