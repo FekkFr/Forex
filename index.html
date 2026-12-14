@@ -178,7 +178,7 @@ canvas#mainChart{width:100%;height:220px;display:block;border-radius:10px;backgr
 </div>
 
 <div class="header">
-  <div class="logo">FX REAL <span style="font-size:10px;font-weight:600;color:var(--dim)">v14.12 · 16h30</span></div>
+  <div class="logo">FX REAL <span style="font-size:10px;font-weight:600;color:var(--dim)">v14.12 · 18h45</span></div>
   <div class="header-stats">
     <div class="hstat"><div class="hstat-label">Solde</div><div class="hstat-val" id="hBal">100.00 €</div></div>
     <div class="hstat"><div class="hstat-label">Équité</div><div class="hstat-val" id="hEq">100.00 €</div></div>
@@ -405,7 +405,7 @@ function connectApi() {
 }
 
 function connectWebSocket() {
-  if (ws) { ws.close(); ws = null; }
+  if (ws) { ws.onclose=null; ws.onerror=null; ws.onmessage=null; try{ws.close();}catch(e){} ws = null; wsConnected=false; }
   setApiStatus('Connexion au WebSocket…','wait');
   updateStatus('wait','Connexion en cours…');
   try { ws = new WebSocket('wss://ws.finnhub.io?token='+apiKey); }
@@ -1230,6 +1230,16 @@ window.addEventListener('resize',drawChart);
    INIT & LOOPS
    ═══════════════════════════════════════════ */
 initTabs(); renderPositions(); renderHistory(); updateStats();
+
+// Retour sur la page : iOS a pu couper la connexion en arrière-plan → on la relance
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState!=='visible'||!apiKey) return;
+  const silent=engines.every(e=>Date.now()-(e.lastUpdate||0)>8000);
+  if(!wsConnected||!ws||ws.readyState!==1||silent){
+    setApiStatus('Retour sur la page \u2014 reconnexion\u2026','wait');
+    connectWebSocket();
+  }
+});
 
 // Auto-connect if key was saved
 const savedKey=loadApiKey();
