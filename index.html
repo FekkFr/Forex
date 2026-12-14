@@ -166,6 +166,15 @@ canvas#mainChart{width:100%;height:220px;display:block;border-radius:10px;backgr
     Inscris-toi gratuitement sur <a href="https://finnhub.io/register" target="_blank">finnhub.io</a> (30 sec, sans CB) → copie ta clé API → colle-la ici.
   </div>
   <div class="api-status" id="apiStatus"></div>
+  <div class="api-title" style="margin-top:12px">&#9201;&#65039; Clé Twelve Data (gratuite) — pour trader tout de suite</div>
+  <div class="api-row">
+    <input type="text" class="api-input" id="tdKeyInput" placeholder="Colle ta clé Twelve Data ici…" autocomplete="off">
+    <button class="btn-api" onclick="loadHistory(true)">Charger</button>
+  </div>
+  <div class="api-help">
+    Sans elle, le bot doit observer le marché 40 min avant de trader. Avec, il récupère l'historique des 90 dernières minutes au démarrage. Inscription sur <a href="https://twelvedata.com/register" target="_blank">twelvedata.com</a> → copie ta clé API → colle-la ici.
+  </div>
+  <div class="api-status" id="histStatus"></div>
 </div>
 
 <div class="header">
@@ -353,11 +362,45 @@ load();
 /* ═══════════════════════════════════════════
    WEBSOCKET — REAL MARKET DATA (Finnhub)
    ═══════════════════════════════════════════ */
+/* Historique 1 min (Twelve Data) : uniquement des minutes passées, déjà clôturées */
+let histLoaded=[false,false,false];
+function setHistStatus(msg,type){const el=document.getElementById('histStatus');el.textContent=msg;el.className='api-status '+type;}
+async function loadHistory(manual){
+  const key=(document.getElementById('tdKeyInput').value||'').trim();
+  if(!key){if(manual)setHistStatus('Entre ta cl\u00e9 Twelve Data','err');return;}
+  try{localStorage.setItem('fxreal_tdkey',key);}catch(e){}
+  setHistStatus('Chargement de l\'historique\u2026','wait');
+  let ok=0,err='';
+  for(let i=0;i<PAIRS.length;i++){
+    if(histLoaded[i]&&!manual){ok++;continue;}
+    try{
+      const url='https://api.twelvedata.com/time_series?symbol='+encodeURIComponent(PAIRS[i].sym)+'&interval=1min&outputsize=90&timezone=UTC&order=asc&apikey='+encodeURIComponent(key);
+      const d=await (await fetch(url)).json();
+      if(d.status!=='ok'||!Array.isArray(d.values)){err=d.message||'r\u00e9ponse invalide';continue;}
+      const e=engines[i], nowMin=Math.floor(Date.now()/60000)*60000;
+      const firstLiveMin=e.ticks.length?Math.floor(e.ticks[0].t/60000)*60000:Infinity;
+      const limit=Math.min(nowMin,firstLiveMin), hist=[];
+      d.values.forEach(v=>{
+        const t0=Date.parse(v.datetime.replace(' ','T')+'Z'), c=parseFloat(v.close);
+        if(!isFinite(t0)||!isFinite(c))return;
+        if(t0+60000<=limit&&t0>Date.now()-3*3600e3) hist.push({t:t0+59000,mid:c});
+      });
+      if(!hist.length){err='aucune minute r\u00e9cente (march\u00e9 ferm\u00e9 ?)';continue;}
+      e.ticks=hist.concat(e.ticks.filter(t=>t.t>hist[hist.length-1].t));
+      histLoaded[i]=true; delete barCache[i]; ok++;
+    }catch(ex){err='connexion impossible ('+ex.message+')';}
+  }
+  if(ok===PAIRS.length) setHistStatus('\u2713 Historique charg\u00e9 : le bot peut trader d\u00e8s que les prix live arrivent','ok');
+  else if(ok) setHistStatus('Historique charg\u00e9 pour '+ok+'/3 paires \u2014 '+err,'wait');
+  else setHistStatus('\u00c9chec : '+err,'err');
+}
+
 function connectApi() {
   apiKey = document.getElementById('apiKeyInput').value.trim();
   if (!apiKey) { setApiStatus('Entre ta clé API Finnhub','err'); return; }
   saveApiKey(apiKey);
   connectWebSocket();
+  loadHistory(false);
 }
 
 function connectWebSocket() {
@@ -1141,6 +1184,7 @@ initTabs(); renderPositions(); renderHistory(); updateStats();
 // Auto-connect if key was saved
 const savedKey=loadApiKey();
 if(savedKey){document.getElementById('apiKeyInput').value=savedKey;apiKey=savedKey;connectWebSocket();}
+try{const tk=localStorage.getItem('fxreal_tdkey');if(tk){document.getElementById('tdKeyInput').value=tk;loadHistory(false);}}catch(e){}
 
 // UI loop — 500ms
 setInterval(()=>{updateTabs();updatePanel();drawChart();if(positions.length){renderPositions();updateStats();}},500);
