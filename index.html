@@ -142,6 +142,14 @@ canvas#mainChart{width:100%;height:220px;display:block;border-radius:10px;backgr
 .bot-log .log-buy{color:var(--green)}.bot-log .log-sell{color:var(--red)}.bot-log .log-close{color:var(--blue)}
 .bot-indicators{display:flex;gap:12px;margin-top:8px;font-size:11px;font-family:var(--mono);flex-wrap:wrap}
 .ind-item{display:flex;align-items:center;gap:4px}
+.ab-note{font-size:11px;color:var(--dim);margin-top:6px;line-height:1.4}
+.ab-table{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px;font-family:var(--mono)}
+.ab-table th{text-align:right;font-size:10px;color:var(--dim);font-weight:600;padding:4px 2px;border-bottom:1px solid var(--border)}
+.ab-table th:first-child,.ab-table td:first-child{text-align:left}
+.ab-table td{text-align:right;padding:6px 2px;border-bottom:1px solid var(--border);vertical-align:top}
+.ab-table td small{display:block;font-size:9px;color:var(--dim);font-family:var(--sans,inherit)}
+.ab-table tr.best td{background:rgba(0,200,120,.08)}
+.ab-reset{margin-top:10px;width:100%;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--s2);color:var(--dim);font-size:12px}
 .tps-counter{font-family:var(--mono);font-size:10px;color:var(--dim)}
 </style>
 </head>
@@ -273,8 +281,27 @@ canvas#mainChart{width:100%;height:220px;display:block;border-radius:10px;backgr
     <div class="bot-stat"><span class="bs-label">Win rate</span><span class="bs-val" id="botWr">—</span></div>
     <div class="bot-stat"><span class="bs-label">P&amp;L bot</span><span class="bs-val" id="botPnl" style="color:var(--dim)">0.00 €</span></div>
   </div>
+  <div class="bot-stats" style="margin-top:8px">
+    <div class="bot-stat"><span class="bs-label">Gain moy.</span><span class="bs-val" id="botAvgW" style="color:var(--green)">—</span></div>
+    <div class="bot-stat"><span class="bs-label">Perte moy.</span><span class="bs-val" id="botAvgL" style="color:var(--red)">—</span></div>
+    <div class="bot-stat"><span class="bs-label">Espérance/trade</span><span class="bs-val" id="botExp">—</span></div>
+    <div class="bot-stat"><span class="bs-label">Profit factor</span><span class="bs-val" id="botPf">—</span></div>
+  </div>
+  <div class="ab-note" id="botVerdict"></div>
   <div class="bot-indicators" id="botIndicators"></div>
   <div class="bot-log" id="botLog"></div>
+</div>
+
+<div class="sec-title">&#129514; Test A/B des stratégies</div>
+<div class="bot-panel">
+  <div class="bot-header">
+    <div class="bot-title"><span class="bot-icon">&#9878;&#65039;</span> 5 réglages en parallèle</div>
+    <button class="btn-bot start" id="btnAb" onclick="toggleAb()">START</button>
+  </div>
+  <div class="ab-note">Chaque variante a son propre compte virtuel de 100 € (×50, 0,01 lot) et trade les 3 paires sur les mêmes vrais prix. Ton compte principal n'est pas touché. Le témoin « Hasard » entre au pile ou face : une stratégie qui ne le bat pas n'a pas d'avantage réel.</div>
+  <div id="abStatus" class="ab-note"></div>
+  <table class="ab-table"><thead><tr><th>Variante</th><th>Trades</th><th>Win</th><th>Espér.</th><th>P&amp;L</th></tr></thead><tbody id="abBody"></tbody></table>
+  <button class="ab-reset" onclick="resetAb()">Remettre le test à zéro</button>
 </div>
 
 <div class="sec-title">Positions ouvertes · <span id="posN">0</span></div>
@@ -646,7 +673,7 @@ function updateStats() {
    BOT ENGINE v3 — Trend-Following Hybrid (Real Market)
    =================================================== */
 let botRunning=false;
-let botStats={trades:0,wins:0,pnl:0,streak:0};
+let botStats={trades:0,wins:0,pnl:0,streak:0,sumWin:0,sumLoss:0};
 let botLogs=[];
 let botCooldown={};
 let botLastLoss={};
@@ -688,6 +715,30 @@ function updateBotStats() {
   const pe=$('#botPnl');
   pe.textContent=fmtEur(botStats.pnl);
   pe.style.color=botStats.pnl>0?'var(--green)':botStats.pnl<0?'var(--red)':'var(--dim)';
+  const st=statsOf(botStats);
+  $('#botAvgW').textContent=st.avgW; $('#botAvgL').textContent=st.avgL;
+  $('#botExp').textContent=st.exp; $('#botExp').style.color=st.expCol;
+  $('#botPf').textContent=st.pf;
+  $('#botVerdict').textContent=st.verdict;
+}
+
+/* Statistiques communes (bot principal + variantes A/B) */
+function statsOf(o){
+  const losses=o.trades-o.wins, f=v=>(v>=0?'+':'')+v.toFixed(3)+' \u20ac';
+  const exp=o.trades?o.pnl/o.trades:0;
+  const pfv=o.sumLoss<0?o.sumWin/Math.abs(o.sumLoss):(o.sumWin>0?Infinity:0);
+  let verdict='';
+  if(o.trades<30) verdict=o.trades?'Encore '+(30-o.trades)+' trades avant un avis fiable':'';
+  else if(exp>0&&pfv>1.2) verdict='\u2705 Esp\u00e9rance positive sur '+o.trades+' trades';
+  else if(exp>0) verdict='\ud83d\udfe1 L\u00e9g\u00e8rement positif, pas encore significatif';
+  else verdict='\u274c Esp\u00e9rance n\u00e9gative : perd en moyenne';
+  return {
+    avgW:o.wins?f(o.sumWin/o.wins):'\u2014', avgL:losses?f(o.sumLoss/losses):'\u2014',
+    exp:o.trades?f(exp):'\u2014', expNum:exp,
+    expCol:exp>0?'var(--green)':exp<0?'var(--red)':'var(--dim)',
+    pf:o.trades?(pfv===Infinity?'\u221e':pfv.toFixed(2)):'\u2014',
+    wr:o.trades?(o.wins/o.trades*100).toFixed(0)+'%':'\u2014', verdict
+  };
 }
 
 /* -- Bougies : agrège les vrais ticks en clôtures de N secondes -- */
@@ -824,8 +875,9 @@ function botClosePos(id,reason) {
   const pos=positions[idx], pnl=calcPnl(pos);
   balance+=pos.marginEur+pnl;
   botStats.trades++; botStats.pnl+=pnl;
-  if(pnl>=0){botStats.wins++;botStats.streak=Math.max(1,botStats.streak+1);}
+  if(pnl>=0){botStats.wins++;botStats.sumWin+=pnl;botStats.streak=Math.max(1,botStats.streak+1);}
   else{
+    botStats.sumLoss+=pnl;
     botStats.streak=Math.min(-1,botStats.streak-1);
     botLastLoss[pos.pairIdx]=Date.now();
   }
@@ -940,6 +992,133 @@ function botTick() {
   renderPositions(); updateStats();
 }
 
+/* ===================================================
+   TEST A/B — plusieurs réglages en parallèle, comptes virtuels séparés
+   =================================================== */
+const AB_VARIANTS=[
+  {id:'A',name:'Actuel',desc:'seuil 4 · TP 1,7×SL · pause 45s',thr:4,tpR:1.7,cd:45},
+  {id:'B',name:'Plus de trades',desc:'seuil 3 · TP 1,7×SL · pause 15s',thr:3,tpR:1.7,cd:15},
+  {id:'C',name:'Winrate haut',desc:'seuil 4 · TP 0,7×SL',thr:4,tpR:0.7,cd:45},
+  {id:'D',name:'Tendance stricte',desc:'seuil 5 · TP 2,5×SL',thr:5,tpR:2.5,cd:45},
+  {id:'R',name:'Hasard (témoin)',desc:'pile ou face · TP 1,7×SL',random:true,tpR:1.7,cd:45}
+];
+const AB_LEV=50, AB_LOTS=0.01;
+let abRunning=false, abStart=0, abAcc={};
+function abFresh(){const o={};AB_VARIANTS.forEach(v=>o[v.id]={bal:INIT_BALANCE,pos:[],cool:{},trades:0,wins:0,pnl:0,sumWin:0,sumLoss:0});return o;}
+function abSave(){try{localStorage.setItem('fxab',JSON.stringify({abAcc,abElapsed:abElapsed()}));}catch(e){}}
+let abPrevElapsed=0;
+function abElapsed(){return abPrevElapsed+(abRunning?Date.now()-abStart:0);}
+(function(){try{const d=JSON.parse(localStorage.getItem('fxab'));if(d&&d.abAcc){abAcc=d.abAcc;abPrevElapsed=d.abElapsed||0;}}catch(e){}
+  AB_VARIANTS.forEach(v=>{if(!abAcc[v.id])abAcc[v.id]=abFresh()[v.id];});})();
+
+function toggleAb(){
+  if(!abRunning&&!wsConnected){$('#abStatus').textContent="⚠️ Connecte d'abord ton API Finnhub !";return;}
+  if(abRunning){abPrevElapsed=abElapsed();}
+  abRunning=!abRunning; abStart=Date.now();
+  const b=$('#btnAb'); b.textContent=abRunning?'STOP':'START'; b.className='btn-bot '+(abRunning?'stop':'start');
+  abSave(); renderAb();
+}
+function resetAb(){
+  if(!confirm('Remettre les 5 comptes de test à 100 € ?'))return;
+  abAcc=abFresh(); abPrevElapsed=0; abStart=Date.now(); abSave(); renderAb();
+}
+
+/* Même logique de signal que le bot, avec un seuil paramétrable */
+function abSignal(pi,thr){
+  const p=PAIRS[pi], vals=getBars(pi,BAR_SEC,200);
+  if(vals.length<BARS_NEEDED) return {wait:vals.length};
+  const price=vals[vals.length-1];
+  const atrPips=calcATR(vals,20)/p.pip;
+  if(atrPips<0.05) return {atrPips};
+  let score=0;
+  const trendPips=(calcEMA(vals,12)-calcEMA(vals,48))/p.pip;
+  let td=0; if(trendPips>0.5){td=1;score+=2;} else if(trendPips<-0.5){td=-1;score-=2;}
+  const bb=calcBollinger(vals,20);
+  if(bb&&bb.upper>bb.lower){const x=(price-bb.lower)/(bb.upper-bb.lower);
+    if(td>=0&&x<0.25)score+=2; else if(td>=0&&x<0.4)score+=1;
+    else if(td<=0&&x>0.75)score-=2; else if(td<=0&&x>0.6)score-=1;}
+  const rsi=calcRSI(vals,14);
+  if(rsi<35&&td>=0)score+=1; else if(rsi>65&&td<=0)score-=1;
+  const m5=(price-vals[vals.length-4])/p.pip, m20=(price-vals[vals.length-20])/p.pip;
+  if(m5>0.2&&m20<-0.5)score+=1; else if(m5<-0.2&&m20>0.5)score-=1;
+  let side=null;
+  if(score>=thr&&td>=0)side='buy'; else if(score<=-thr&&td<=0)side='sell';
+  return {side,atrPips};
+}
+
+function abMargin(pi,lots){
+  const p=PAIRS[pi],e=engines[pi],eur=engines[0].mid||1;
+  if(p.sym==='EUR/USD')return lots*100000/AB_LEV;
+  if(p.sym==='GBP/USD')return lots*100000*e.mid/eur/AB_LEV;
+  return lots*100000/eur/AB_LEV;
+}
+
+function abTick(){
+  if(!abRunning)return;
+  const now=Date.now(); let waiting=null;
+  // signaux calculés une fois par paire et par seuil
+  const sigCache={};
+  const sigFor=(pi,thr)=>{const k=pi+'_'+thr;if(!(k in sigCache))sigCache[k]=abSignal(pi,thr);return sigCache[k];};
+  AB_VARIANTS.forEach(v=>{
+    const A=abAcc[v.id];
+    // gestion des positions ouvertes (TP / SL / trailing)
+    for(let i=A.pos.length-1;i>=0;i--){
+      const pos=A.pos[i], e=engines[pos.pairIdx]; if(!e.mid)continue;
+      const cp=pos.side==='buy'?e.bid:e.ask;
+      if(pos.side==='buy'&&cp>pos.best){pos.best=cp;pos.slPrice=Math.max(pos.slPrice,cp-pos.trail);}
+      if(pos.side==='sell'&&cp<pos.best){pos.best=cp;pos.slPrice=Math.min(pos.slPrice,cp+pos.trail);}
+      const hitTp=pos.side==='buy'?cp>=pos.tpPrice:cp<=pos.tpPrice;
+      const hitSl=pos.side==='buy'?cp<=pos.slPrice:cp>=pos.slPrice;
+      if(hitTp||hitSl){
+        const pnl=calcPnl(pos);
+        A.bal+=pos.marginEur+pnl; A.trades++; A.pnl+=pnl;
+        if(pnl>=0){A.wins++;A.sumWin+=pnl;}else A.sumLoss+=pnl;
+        A.pos.splice(i,1); A.cool[pos.pairIdx]=now;
+      }
+    }
+    // nouvelles entrées
+    [0,1,2].forEach(pi=>{
+      const e=engines[pi], p=PAIRS[pi];
+      if(!e.mid||now-e.lastUpdate>120000)return;
+      if(A.pos.some(x=>x.pairIdx===pi))return;
+      if(A.cool[pi]&&now-A.cool[pi]<v.cd*1000)return;
+      const sg=sigFor(pi,v.thr||4);
+      if(sg.wait!==undefined){waiting=sg.wait;return;}
+      if(sg.atrPips===undefined||sg.atrPips<0.05)return;
+      let side=sg.side;
+      if(v.random){ side=Math.random()<1/60?(Math.random()<0.5?'buy':'sell'):null; } // ~1 essai/min/paire
+      if(!side)return;
+      const sl=Math.max(6,Math.min(20,Math.round(sg.atrPips*12)));
+      const tp=Math.max(6,Math.min(50,Math.round(sl*v.tpR)));
+      const m=abMargin(pi,AB_LOTS); if(m>A.bal*0.9)return;
+      const entry=side==='buy'?e.ask:e.bid;
+      A.pos.push({pairIdx:pi,side,lots:AB_LOTS,entry,marginEur:m,best:entry,trail:sl*p.pip*0.8,
+        tpPrice:side==='buy'?entry+tp*p.pip:entry-tp*p.pip,
+        slPrice:side==='buy'?entry-sl*p.pip:entry+sl*p.pip});
+      A.bal-=m; A.cool[pi]=now;
+    });
+  });
+  const mins=Math.floor(abElapsed()/60000);
+  $('#abStatus').textContent=waiting!==null?'Collecte des données '+waiting+'/'+BARS_NEEDED+' bougies (5s)…':'En cours depuis '+(mins>=60?Math.floor(mins/60)+' h '+(mins%60)+' min':mins+' min')+' — un avis fiable demande ~30 trades par variante.';
+  if(now%10000<1000)abSave();
+  renderAb();
+}
+
+function renderAb(){
+  let best=null,bestExp=-Infinity;
+  AB_VARIANTS.forEach(v=>{const A=abAcc[v.id];if(A.trades>=30&&A.pnl/A.trades>bestExp){bestExp=A.pnl/A.trades;best=v.id;}});
+  $('#abBody').innerHTML=AB_VARIANTS.map(v=>{
+    const A=abAcc[v.id], st=statsOf(A);
+    const open=A.pos.length?' · '+A.pos.length+' ouverte'+(A.pos.length>1?'s':''):'';
+    const pnlCol=A.pnl>0?'var(--green)':A.pnl<0?'var(--red)':'var(--dim)';
+    return '<tr'+(v.id===best?' class="best"':'')+'><td>'+v.id+' · '+v.name+'<small>'+v.desc+open+'</small><small>G '+st.avgW+' / P '+st.avgL+'</small></td>'+
+      '<td>'+A.trades+'</td><td>'+st.wr+'</td><td style="color:'+st.expCol+'">'+(A.trades?(st.expNum>=0?'+':'')+st.expNum.toFixed(3):'—')+'</td>'+
+      '<td style="color:'+pnlCol+'">'+(A.pnl>=0?'+':'')+A.pnl.toFixed(2)+'</td></tr>';
+  }).join('');
+}
+setInterval(abTick,1000);
+setTimeout(renderAb,0);
+
 /* Bollinger overlay on chart */
 function drawBotOverlay(ctx,W,H,pts,toX,toY) {
   if(!botRunning||pts.length<25) return;
@@ -980,7 +1159,7 @@ $$('.tf-btn').forEach(b=>b.onclick=()=>{
 $('#btnReset').onclick=()=>{
   if(confirm('Réinitialiser le compte à 100 € ? Toutes les positions seront fermées.')){
     balance=INIT_BALANCE; positions=[]; history=[]; nextId=1;
-    botStats={trades:0,wins:0,pnl:0,streak:0};
+    botStats={trades:0,wins:0,pnl:0,streak:0,sumWin:0,sumLoss:0};
     save(); renderPositions(); renderHistory(); updateStats(); updateBotStats();
   }
 };
