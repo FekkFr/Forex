@@ -249,7 +249,8 @@ canvas#mainChart{width:100%;height:220px;display:block;border-radius:10px;backgr
     <div class="bot-field">
       <label>Stratégie</label>
       <select id="botStrat" onchange="showStratDesc()">
-        <option value="breakout" selected>Cassure Donchian</option>
+        <option value="rsidiv" selected>Divergence RSI (5 s)</option>
+        <option value="breakout">Cassure Donchian</option>
         <option value="ema">Croisement EMA</option>
         <option value="meanrev">Retour moyenne</option>
         <option value="pullback">Pullback tendance</option>
@@ -298,7 +299,7 @@ canvas#mainChart{width:100%;height:220px;display:block;border-radius:10px;backgr
 <div class="sec-title">&#129514; Test A/B des stratégies</div>
 <div class="bot-panel">
   <div class="bot-header">
-    <div class="bot-title"><span class="bot-icon">&#9878;&#65039;</span> 4 stratégies + 1 témoin</div>
+    <div class="bot-title"><span class="bot-icon">&#9878;&#65039;</span> 5 stratégies + 1 témoin</div>
     <button class="btn-bot start" id="btnAb" onclick="toggleAb()">START</button>
   </div>
   <div class="ab-note">Chaque stratégie a son propre compte virtuel de 100 € (×50, 0,01 lot) et trade les 3 paires sur les mêmes vrais prix. Ton compte principal n'est pas touché. Le témoin « Hasard » entre au pile ou face : une stratégie qui ne le bat pas n'a pas d'avantage réel.</div>
@@ -383,11 +384,11 @@ async function loadHistory(manual){
       d.values.forEach(v=>{
         const t0=Date.parse(v.datetime.replace(' ','T')+'Z'), c=parseFloat(v.close);
         if(!isFinite(t0)||!isFinite(c))return;
-        if(t0+60000<=limit&&t0>Date.now()-3*3600e3) hist.push({t:t0+59000,mid:c});
+        if(t0+60000<=limit&&t0>Date.now()-3*3600e3) hist.push({t:t0+59000,mid:c,h:1});
       });
       if(!hist.length){err='aucune minute r\u00e9cente (march\u00e9 ferm\u00e9 ?)';continue;}
       e.ticks=hist.concat(e.ticks.filter(t=>t.t>hist[hist.length-1].t));
-      histLoaded[i]=true; delete barCache[i]; ok++;
+      histLoaded[i]=true; delete barCache[i+'_60'];for(const kk in barCache)if(kk.startsWith(i+'_'))delete barCache[kk]; ok++;
     }catch(ex){err='connexion impossible ('+ex.message+')';}
   }
   if(ok===PAIRS.length) setHistStatus('\u2713 Historique charg\u00e9 : le bot peut trader d\u00e8s que les prix live arrivent','ok');
@@ -780,13 +781,14 @@ function statsOf(o){
 
 /* -- Bougies : agrège les vrais ticks en clôtures de N secondes -- */
 const BAR_SEC=5, BARS_NEEDED=60;
-function getBars(pi,sec,n){
+function getBars(pi,sec,n,liveOnly){
   const ticks=engines[pi].ticks; if(!ticks.length) return [];
   const ms=sec*1000, out=[];
   let curBucket=null, last=null;
   let start=ticks.length-1; const cutoff=ticks[ticks.length-1].t-(n+2)*ms;
   while(start>0&&ticks[start-1].t>=cutoff) start--;
   for(let i=start;i<ticks.length;i++){
+    if(liveOnly&&ticks[i].h) continue;
     const b=Math.floor(ticks[i].t/ms);
     if(curBucket===null){curBucket=b;}
     else if(b!==curBucket){
@@ -806,12 +808,35 @@ function getBars(pi,sec,n){
    =================================================== */
 const M1=60, M1_NEEDED=41, ENTRY_COOLDOWN=60;
 const barCache={};
-function closedBars(pi){
+function closedBars(pi,sec){
+  sec=sec||M1;
   const e=engines[pi]; if(!e.ticks.length) return [];
-  const lt=e.ticks[e.ticks.length-1].t, c=barCache[pi];
+  const k=pi+'_'+sec, lt=e.ticks[e.ticks.length-1].t, c=barCache[k];
   if(c&&c.lt===lt&&c.at===Math.floor(Date.now()/1000)) return c.b;
-  const b=getBars(pi,M1,121).slice(0,-1); // on retire la bougie en cours
-  barCache[pi]={lt,at:Math.floor(Date.now()/1000),b}; return b;
+  const b=getBars(pi,sec,121,sec<60).slice(0,-1); // on retire la bougie en cours
+  barCache[k]={lt,at:Math.floor(Date.now()/1000),b}; return b;
+}
+/* RSI de Wilder calculé à chaque bougie */
+function rsiSeries(c,n){
+  const out=new Array(c.length).fill(50); if(c.length<=n) return out;
+  let g=0,l=0;
+  for(let i=1;i<=n;i++){const d=c[i]-c[i-1];if(d>0)g+=d;else l-=d;}
+  g/=n;l/=n; out[n]=l===0?100:100-100/(1+g/l);
+  for(let i=n+1;i<c.length;i++){const d=c[i]-c[i-1];g=(g*(n-1)+Math.max(d,0))/n;l=(l*(n-1)+Math.max(-d,0))/n;out[i]=l===0?100:100-100/(1+g/l);}
+  return out;
+}
+/* Creux/sommets confirmés : k bougies de chaque côté (donc connus k bougies après, jamais avant) */
+function pivots(c,k,type){
+  const res=[];
+  for(let i=k;i<c.length-k;i++){
+    let ok=true;
+    for(let j=1;j<=k&&ok;j++){
+      if(type==='low'&&!(c[i]<c[i-j]&&c[i]<=c[i+j]))ok=false;
+      if(type==='high'&&!(c[i]>c[i-j]&&c[i]>=c[i+j]))ok=false;
+    }
+    if(ok)res.push(i);
+  }
+  return res;
 }
 function stopsFrom(c,p,slMult,rr){
   const atr=calcATR(c,14)/p.pip;
@@ -819,6 +844,20 @@ function stopsFrom(c,p,slMult,rr){
   return {sl,tp:Math.round(sl*rr),atr};
 }
 const STRATS={
+  rsidiv:{name:'Divergence RSI',barSec:5,needed:30,desc:"Bougies de 5 s. Ach\u00e8te quand le prix fait un creux plus bas que le pr\u00e9c\u00e9dent alors que le RSI fait un creux plus haut (l'\u00e9lan vendeur s'essouffle) ; vend dans le cas inverse. Stop plac\u00e9 juste derri\u00e8re le dernier creux ou sommet. Pr\u00eate apr\u00e8s ~2 min 30.",
+    fn(c,p){
+      const r=rsiSeries(c,14),k=2,last=c.length-1,price=c[last];
+      const lows=pivots(c,k,'low'),highs=pivots(c,k,'high');
+      const fresh=i=>i>=last-k-2; // le pivot vient juste d'être confirmé
+      if(lows.length>=2){const b=lows[lows.length-1],a=lows[lows.length-2];
+        if(fresh(b)&&b-a>=4&&b-a<=25&&c[b]<c[a]&&r[b]>r[a]&&r[b]<40&&price>c[b]){
+          const sl=Math.round((price-c[b])/p.pip+2);
+          return['buy','div. haussi\u00e8re RSI '+r[a].toFixed(0)+'\u2192'+r[b].toFixed(0),sl];}}
+      if(highs.length>=2){const b=highs[highs.length-1],a=highs[highs.length-2];
+        if(fresh(b)&&b-a>=4&&b-a<=25&&c[b]>c[a]&&r[b]<r[a]&&r[b]>60&&price<c[b]){
+          const sl=Math.round((c[b]-price)/p.pip+2);
+          return['sell','div. baissi\u00e8re RSI '+r[a].toFixed(0)+'\u2192'+r[b].toFixed(0),sl];}}
+    },slMult:4,rr:1.8},
   breakout:{name:'Cassure Donchian',desc:"Achète quand le prix casse le plus haut des 20 dernières minutes (vend sur cassure du plus bas), seulement dans le sens de la tendance EMA 20/40. C'est le principe des « Turtle traders ».",
     fn(c,p){const last=c[c.length-1],prev=c.slice(-21,-1),hi=Math.max(...prev),lo=Math.min(...prev),tr=calcEMA(c,20)-calcEMA(c,40);
       if(last>hi&&tr>0)return['buy','cassure haut 20m'];if(last<lo&&tr<0)return['sell','cassure bas 20m'];},slMult:4,rr:1.8},
@@ -836,11 +875,16 @@ const STRATS={
 };
 /* Renvoie {wait:n} pendant la collecte, sinon {side,why,sl,tp} (side peut être null) */
 function stratSignal(key,pi){
-  const c=closedBars(pi); if(c.length<M1_NEEDED) return {wait:c.length};
-  const p=PAIRS[pi], S=STRATS[key], st=stopsFrom(c,p,S.slMult,S.rr);
+  const S=STRATS[key], sec=S.barSec||M1, need=S.needed||M1_NEEDED;
+  const c=closedBars(pi,sec); if(c.length<need) return {wait:c.length,need,sec};
+  const p=PAIRS[pi], st=stopsFrom(c,p,S.slMult,S.rr);
   const r=S.fn(c,p)||[null,''];
-  return {side:r[0],why:r[1],sl:st.sl,tp:st.tp,atr:st.atr,barT:c.length};
+  let sl=st.sl,tp=st.tp;
+  if(r[2]){sl=Math.max(6,Math.min(25,r[2]));tp=Math.round(sl*S.rr);}
+  return {side:r[0],why:r[1],sl,tp,atr:st.atr};
 }
+function waitText(sg){const left=Math.ceil((sg.need-sg.wait)*sg.sec/60);
+  return 'Collecte : '+sg.wait+'/'+sg.need+' bougies de '+(sg.sec<60?sg.sec+' s':'1 min')+' (~'+left+' min restante'+(left>1?'s':'')+')';}
 function showStratDesc(){const k=$('#botStrat').value;$('#botStratDesc').textContent=STRATS[k]?STRATS[k].desc:'';}
 /* Stop au point mort : une fois +1×SL de gain, le stop remonte au prix d'entrée */
 function breakEven(pos,cp,p){
@@ -1000,7 +1044,7 @@ function botTick() {
     if(positions.some(x=>x.isBot&&x.pairIdx===pi)){show('Position ouverte — attend TP ou SL');return;}
     if(botCooldown[pi]&&now-botCooldown[pi]<ENTRY_COOLDOWN*1000){show('Pause '+Math.ceil((ENTRY_COOLDOWN*1000-(now-botCooldown[pi]))/1000)+'s');return;}
     const sg=stratSignal(key,pi);
-    if(sg.wait!==undefined){show('Collecte : '+sg.wait+'/'+M1_NEEDED+' bougies d\'1 min (~'+(M1_NEEDED-sg.wait)+' min restantes)');return;}
+    if(sg.wait!==undefined){show(waitText(sg));return;}
     if(!sg.side){show(S.name+' — aucun signal · ATR '+sg.atr.toFixed(1)+' pips · SL '+sg.sl+' / TP '+sg.tp);return;}
     show((sg.side==='buy'?'▲ ACHAT':'▼ VENTE')+' — '+sg.why);
     botOpenPos(pi,sg.side,S.name+' : '+sg.why,sg.sl,sg.tp);
@@ -1013,7 +1057,7 @@ function botTick() {
    TEST A/B — plusieurs réglages en parallèle, comptes virtuels séparés
    =================================================== */
 const AB_VARIANTS=[
-  {id:'BK',strat:'breakout'},{id:'EM',strat:'ema'},{id:'MR',strat:'meanrev'},{id:'PB',strat:'pullback'},
+  {id:'DV',strat:'rsidiv'},{id:'BK',strat:'breakout'},{id:'EM',strat:'ema'},{id:'MR',strat:'meanrev'},{id:'PB',strat:'pullback'},
   {id:'R',strat:'breakout',random:true,name:'Hasard (t\u00e9moin)',desc:'pile ou face, m\u00eames stops que Cassure'}
 ].map(v=>Object.assign({name:STRATS[v.strat].name,desc:'SL '+STRATS[v.strat].slMult+'\u00d7ATR \u00b7 TP '+STRATS[v.strat].rr+'\u00d7SL'},v));
 const AB_LEV=50, AB_LOTS=0.01;
@@ -1095,7 +1139,7 @@ function abTick(){
       if(A.pos.some(x=>x.pairIdx===pi))return;
       if(A.cool[pi]&&now-A.cool[pi]<ENTRY_COOLDOWN*1000)return;
       const sg=sigFor(pi,v.strat);
-      if(sg.wait!==undefined){waiting=sg.wait;return;}
+      if(sg.wait!==undefined){if(!waiting||(sg.need-sg.wait)*sg.sec>(waiting.need-waiting.wait)*waiting.sec)waiting=sg;return;}
       let side=sg.side;
       if(v.random){ side=Math.random()<1/240?(Math.random()<0.5?'buy':'sell'):null; } // ~1 essai toutes les 4 min par paire
       if(!side)return;
@@ -1109,7 +1153,7 @@ function abTick(){
     });
   });
   const mins=Math.floor(abElapsed()/60000);
-  $('#abStatus').textContent=waiting!==null?'Collecte : '+waiting+'/'+M1_NEEDED+' bougies d\'1 min (~'+(M1_NEEDED-waiting)+' min restantes). Garde la page ouverte.':'En cours depuis '+(mins>=60?Math.floor(mins/60)+' h '+(mins%60)+' min':mins+' min')+' — un avis fiable demande ~30 trades par strat\u00e9gie.';
+  $('#abStatus').textContent=waiting!==null?waitText(waiting)+' pour la strat\u00e9gie la plus lente. Garde la page ouverte.':'En cours depuis '+(mins>=60?Math.floor(mins/60)+' h '+(mins%60)+' min':mins+' min')+' — un avis fiable demande ~30 trades par strat\u00e9gie.';
   if(now%10000<1000)abSave();
   renderAb();
 }
