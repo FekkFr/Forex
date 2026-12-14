@@ -642,16 +642,18 @@ function updateStats() {
 }
 
 /* ═══════════════════════════════════════════
-   BOT ENGINE — Smart Adaptive (Real Market)
-   ═══════════════════════════════════════════ */
+/*  ===================================================
+   BOT ENGINE v3 — Trend-Following Hybrid (Real Market)
+   =================================================== */
 let botRunning=false;
 let botStats={trades:0,wins:0,pnl:0,streak:0};
 let botLogs=[];
 let botCooldown={};
+let botLastLoss={};
 let botAdaptive=[
-  {vol:0,avgPrice:0,stdDev:0,lastCalibrate:0,confidence:0},
-  {vol:0,avgPrice:0,stdDev:0,lastCalibrate:0,confidence:0},
-  {vol:0,avgPrice:0,stdDev:0,lastCalibrate:0,confidence:0}
+  {vol:0,avgPrice:0,stdDev:0,lastCalibrate:0,emaFast:0,emaSlow:0,trend:0,atr:0},
+  {vol:0,avgPrice:0,stdDev:0,lastCalibrate:0,emaFast:0,emaSlow:0,trend:0,atr:0},
+  {vol:0,avgPrice:0,stdDev:0,lastCalibrate:0,emaFast:0,emaSlow:0,trend:0,atr:0}
 ];
 
 function toggleBot() {
@@ -662,8 +664,8 @@ function toggleBot() {
     btn.textContent='STOP'; btn.className='btn-bot stop';
     $('#botState').textContent='Actif'; $('#botState').style.color='var(--green)';
     [0,1,2].forEach(calibratePair);
-    botLog('🟢 Bot démarré — données marché réel OANDA');
-    setTimeout(()=>{if(botRunning)botLog('📊 Calibration sur données réelles OK');},3000);
+    botLog('🟢 Bot v3 Trend-Hybrid — données OANDA réelles');
+    setTimeout(()=>{if(botRunning)botLog('📊 Calibration tendance + volatilité OK');},3000);
   } else {
     btn.textContent='START'; btn.className='btn-bot start';
     $('#botState').textContent='Arrêté'; $('#botState').style.color='var(--dim)';
@@ -685,23 +687,44 @@ function updateBotStats() {
   pe.style.color=botStats.pnl>0?'var(--green)':botStats.pnl<0?'var(--red)':'var(--dim)';
 }
 
+/* -- EMA helper -- */
+function calcEMA(data, period) {
+  if(data.length<period) return data[data.length-1]||0;
+  const k=2/(period+1);
+  let ema=data.slice(0,period).reduce((s,v)=>s+v,0)/period;
+  for(let i=period;i<data.length;i++) ema=data[i]*k+ema*(1-k);
+  return ema;
+}
+
+/* -- ATR (Average True Range) on tick data -- */
+function calcATR(data, period) {
+  if(data.length<period+1) return 0;
+  let sum=0;
+  for(let i=data.length-period;i<data.length;i++) sum+=Math.abs(data[i]-data[i-1]);
+  return sum/period;
+}
+
+/* -- Calibrate: trend direction + volatility -- */
 function calibratePair(pi) {
   const e=engines[pi], ticks=e.ticks;
-  if(ticks.length<30) return;
-  const recent=ticks.slice(-300).map(t=>t.mid);
-  const avg=recent.reduce((s,v)=>s+v,0)/recent.length;
-  const variance=recent.reduce((s,v)=>s+(v-avg)*(v-avg),0)/recent.length;
-  const stdDev=Math.sqrt(variance);
-  let sumAbs=0;
-  for(let i=1;i<recent.length;i++) sumAbs+=Math.abs(recent[i]-recent[i-1]);
-  const tickVol=sumAbs/(recent.length-1);
+  if(ticks.length<60) return;
+  const vals=ticks.slice(-500).map(t=>t.mid);
   const a=botAdaptive[pi];
-  a.vol=tickVol; a.avgPrice=avg; a.stdDev=stdDev; a.lastCalibrate=Date.now();
-  let crosses=0;
-  for(let i=1;i<recent.length;i++){
-    if((recent[i-1]<avg&&recent[i]>=avg)||(recent[i-1]>avg&&recent[i]<=avg))crosses++;
-  }
-  a.confidence=Math.min(1,crosses/(recent.length*0.15));
+  const avg=vals.reduce((s,v)=>s+v,0)/vals.length;
+  const variance=vals.reduce((s,v)=>s+(v-avg)*(v-avg),0)/vals.length;
+  a.stdDev=Math.sqrt(variance);
+  a.avgPrice=avg;
+  a.emaFast=calcEMA(vals,10);
+  a.emaSlow=calcEMA(vals,50);
+  const trendDiff=(a.emaFast-a.emaSlow)/PAIRS[pi].pip;
+  if(trendDiff>1.5) a.trend=1;
+  else if(trendDiff<-1.5) a.trend=-1;
+  else a.trend=0;
+  a.atr=calcATR(vals,20);
+  let sumAbs=0;
+  for(let i=1;i<vals.length;i++) sumAbs+=Math.abs(vals[i]-vals[i-1]);
+  a.vol=sumAbs/(vals.length-1);
+  a.lastCalibrate=Date.now();
 }
 
 function calcBollinger(data,period) {
@@ -728,15 +751,15 @@ function calcRSI(data,period) {
 
 function adaptiveLots() {
   const baseLots=parseFloat($('#botLots').value)||0.01;
-  if(botStats.trades<5) return baseLots;
+  if(botStats.trades<3) return baseLots;
   const wr=botStats.wins/botStats.trades;
   let factor=1;
-  if(botStats.streak<-2) factor=0.5;
-  else if(botStats.streak<0) factor=0.75;
-  else if(botStats.streak>2) factor=1.3;
-  const edge=Math.max(0.1,(wr-0.4));
-  factor*=Math.min(1.5,0.5+edge*2);
-  return Math.max(0.01,Math.min(0.1,+(baseLots*factor).toFixed(2)));
+  if(botStats.streak<=-3) factor=0.3;
+  else if(botStats.streak<=-2) factor=0.5;
+  else if(botStats.streak<0) factor=0.7;
+  else if(botStats.streak>=3&&wr>0.55) factor=1.3;
+  const maxLots=balance*0.02/(100000*PAIRS[0].pip*10);
+  return Math.max(0.01,Math.min(maxLots,+(baseLots*factor).toFixed(2)));
 }
 
 function botOpenPos(pairIdx,side,reason) {
@@ -750,22 +773,24 @@ function botOpenPos(pairIdx,side,reason) {
   if(p.sym==='EUR/USD') marginEur=lots*100000/lev;
   else if(p.sym==='GBP/USD') marginEur=lots*100000*e.mid/(engines[0].mid||1)/lev;
   else marginEur=lots*100000/(engines[0].mid||1)/lev;
-  if(marginEur>balance*0.5) return false;
+  if(marginEur>balance*0.3) return false;
 
-  const volPips=a.stdDev>0?a.stdDev/p.pip:5;
-  const dynTp=Math.max(5,Math.min(30,Math.round(volPips*2)));
-  const dynSl=Math.max(3,Math.min(15,Math.round(volPips*1)));
+  const atrPips=a.atr>0?(a.atr/p.pip):5;
+  const spreadPips=p.spread;
+  const dynSl=Math.max(8,Math.min(25,Math.round(atrPips*2.5)));
+  const dynTp=Math.max(12,Math.min(50,Math.round(atrPips*4)));
+  if(dynTp<spreadPips*4) return false;
 
   positions.push({ id:nextId++, pairIdx, sym:p.sym, side, lots, lev, entry, marginEur,
     openAt:new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',second:'2-digit'}),
     isBot:true,
     tpPrice:side==='buy'?entry+dynTp*p.pip:entry-dynTp*p.pip,
     slPrice:side==='buy'?entry-dynSl*p.pip:entry+dynSl*p.pip,
-    trailDist:dynSl*p.pip,
+    trailDist:dynSl*p.pip*0.8,
     bestPrice:entry
   });
   balance-=marginEur; botCooldown[pairIdx]=Date.now(); save();
-  botLog((side==='buy'?'▲':'▼')+' '+p.sym+' '+side.toUpperCase()+' '+lots+'L @ '+fmt(entry,p.digits)+' · TP'+dynTp+' SL'+dynSl+' · '+reason, side==='buy'?'log-buy':'log-sell');
+  botLog((side==='buy'?'▲':'▼')+' '+p.sym+' '+side.toUpperCase()+' '+lots+'L @ '+fmt(entry,p.digits)+' · TP'+dynTp+' SL'+dynSl+' R:R '+(dynTp/dynSl).toFixed(1)+':1 · '+reason, side==='buy'?'log-buy':'log-sell');
   return true;
 }
 
@@ -776,7 +801,10 @@ function botClosePos(id,reason) {
   balance+=pos.marginEur+pnl;
   botStats.trades++; botStats.pnl+=pnl;
   if(pnl>=0){botStats.wins++;botStats.streak=Math.max(1,botStats.streak+1);}
-  else{botStats.streak=Math.min(-1,botStats.streak-1);}
+  else{
+    botStats.streak=Math.min(-1,botStats.streak-1);
+    botLastLoss[pos.pairIdx]=Date.now();
+  }
   history.unshift({ sym:pos.sym, side:pos.side, lots:pos.lots, pnl,
     at:new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',second:'2-digit'}) });
   if(history.length>50) history.pop();
@@ -785,15 +813,13 @@ function botClosePos(id,reason) {
   updateBotStats();
 }
 
-/* ── Main bot tick — every second, on REAL data ── */
+/* -- Main bot tick -- every second, on REAL data -- */
 function botTick() {
   if(!botRunning) return;
   const now=Date.now();
 
-  // Recalibrate every 30s
-  [0,1,2].forEach(pi=>{if(now-botAdaptive[pi].lastCalibrate>30000)calibratePair(pi);});
+  [0,1,2].forEach(pi=>{if(now-botAdaptive[pi].lastCalibrate>20000)calibratePair(pi);});
 
-  // Trailing stop + TP/SL management
   positions.filter(p=>p.isBot).forEach(pos=>{
     const e=engines[pos.pairIdx]; if(!e.mid) return;
     const cp=pos.side==='buy'?e.bid:e.ask;
@@ -807,69 +833,77 @@ function botTick() {
     else if(pos.side==='sell'&&cp>=pos.slPrice) botClosePos(pos.id,'SL ✗');
   });
 
-  // Signal analysis
   const pairSel=$('#botPair').value;
   const targetPairs=pairSel==='all'?[0,1,2]:[parseInt(pairSel)];
 
   targetPairs.forEach(pi=>{
-    if(botCooldown[pi]&&now-botCooldown[pi]<30000) return;
+    const baseCooldown=45000;
+    const lossExtra=(botLastLoss[pi]&&botStats.streak<0)?Math.abs(botStats.streak)*30000:0;
+    const cooldownMs=baseCooldown+lossExtra;
+    if(botCooldown[pi]&&now-botCooldown[pi]<cooldownMs) return;
     if(positions.some(p=>p.isBot&&p.pairIdx===pi)) return;
     const e=engines[pi], p=PAIRS[pi], a=botAdaptive[pi];
-    if(e.ticks.length<50||a.stdDev===0) return;
+    if(e.ticks.length<80||a.stdDev===0) return;
 
-    const vals=e.ticks.slice(-300).map(t=>t.mid);
+    const vals=e.ticks.slice(-500).map(t=>t.mid);
     const price=vals[vals.length-1];
     let score=0, reasons=[];
 
-    // A) Bollinger Band
+    // 1) TREND DIRECTION (EMA 10/50)
+    const emaFast=calcEMA(vals,10);
+    const emaSlow=calcEMA(vals,50);
+    const trendPips=(emaFast-emaSlow)/p.pip;
+    let trendDir=0;
+    if(trendPips>1){trendDir=1;score+=2;reasons.push('Trend↑');}
+    else if(trendPips<-1){trendDir=-1;score-=2;reasons.push('Trend↓');}
+
+    // 2) PULLBACK ENTRY (Bollinger)
     const bb=calcBollinger(vals,Math.min(20,vals.length));
     if(bb){
       const bbPos=(price-bb.lower)/(bb.upper-bb.lower);
-      if(bbPos<0.15){score+=2;reasons.push('BB bas');}
-      else if(bbPos<0.35){score+=1;reasons.push('BB↓');}
-      else if(bbPos>0.85){score-=2;reasons.push('BB haut');}
-      else if(bbPos>0.65){score-=1;reasons.push('BB↑');}
+      if(trendDir>=0&&bbPos<0.25){score+=2;reasons.push('Pullback↓');}
+      else if(trendDir>=0&&bbPos<0.4){score+=1;reasons.push('Dip');}
+      else if(trendDir<=0&&bbPos>0.75){score-=2;reasons.push('Pullback↑');}
+      else if(trendDir<=0&&bbPos>0.6){score-=1;reasons.push('Rally');}
     }
 
-    // B) Z-score
-    const zScore=a.stdDev>0?(price-a.avgPrice)/a.stdDev:0;
-    if(zScore<-1.5){score+=2;reasons.push('Z-'+Math.abs(zScore).toFixed(1));}
-    else if(zScore<-0.8){score+=1;reasons.push('z↓');}
-    else if(zScore>1.5){score-=2;reasons.push('Z+'+zScore.toFixed(1));}
-    else if(zScore>0.8){score-=1;reasons.push('z↑');}
-
-    // C) RSI
+    // 3) RSI confirmation
     const rsi=calcRSI(vals,Math.min(14,vals.length-2));
-    if(rsi<30){score+=2;reasons.push('RSI'+rsi.toFixed(0));}
-    else if(rsi<40){score+=1;reasons.push('RSI'+rsi.toFixed(0));}
-    else if(rsi>70){score-=2;reasons.push('RSI'+rsi.toFixed(0));}
-    else if(rsi>60){score-=1;reasons.push('RSI'+rsi.toFixed(0));}
+    if(rsi<35&&trendDir>=0){score+=1;reasons.push('RSI'+rsi.toFixed(0));}
+    else if(rsi>65&&trendDir<=0){score-=1;reasons.push('RSI'+rsi.toFixed(0));}
 
-    // D) Short momentum
-    if(vals.length>20){
-      const shortMom=(price-vals[vals.length-20])/p.pip;
-      if(shortMom<-3){score+=1;reasons.push('dip');}
-      else if(shortMom>3){score-=1;reasons.push('spike');}
+    // 4) MOMENTUM CONFIRMATION
+    if(vals.length>30){
+      const mom5=(price-vals[vals.length-5])/p.pip;
+      const mom20=(price-vals[vals.length-20])/p.pip;
+      if(mom5>0.5&&mom20<-1){score+=1;reasons.push('Rev↑');}
+      else if(mom5<-0.5&&mom20>1){score-=1;reasons.push('Rev↓');}
     }
 
-    // E) Confidence bonus
-    if(a.confidence>0.5){score=score>0?score+1:score<0?score-1:score;}
+    // 5) VOLATILITY FILTER
+    const atrPips=a.atr>0?(a.atr/p.pip):0;
+    if(atrPips<0.3){
+      if(pi===activePair){
+        $('#botIndicators').innerHTML='<span class="ind-item" style="color:var(--dim)">Vol trop faible ('+atrPips.toFixed(1)+' pips) — Attente</span>';
+      }
+      return;
+    }
 
     const mode=$('#botStrat').value;
     const threshold=mode==='aggressive'?3:mode==='conservative'?5:4;
     let signal=null, reason='';
-    if(score>=threshold){signal='buy';reason=reasons.join('+');}
-    else if(score<=-threshold){signal='sell';reason=reasons.join('+');}
+    if(score>=threshold&&trendDir>=0){signal='buy';reason=reasons.join('+');}
+    else if(score<=-threshold&&trendDir<=0){signal='sell';reason=reasons.join('+');}
 
-    // Indicators display
     if(pi===activePair){
       const col=signal?(signal==='buy'?'var(--green)':'var(--red)'):'var(--dim)';
+      const trendStr=trendDir>0?'🟢Bull':trendDir<0?'🔴Bear':'⚪️Flat';
       const bbStr=bb?'BB['+(((price-bb.lower)/(bb.upper-bb.lower))*100).toFixed(0)+'%]':'';
       $('#botIndicators').innerHTML=
+        '<span class="ind-item" style="font-weight:700">'+trendStr+'</span>'+
         '<span class="ind-item">'+bbStr+'</span>'+
-        '<span class="ind-item">Z '+zScore.toFixed(2)+'</span>'+
         '<span class="ind-item">RSI '+rsi.toFixed(0)+'</span>'+
-        '<span class="ind-item">Conf '+(a.confidence*100).toFixed(0)+'%</span>'+
+        '<span class="ind-item">ATR '+(atrPips).toFixed(1)+'</span>'+
         '<span class="ind-item" style="color:'+col+';font-weight:700">Score '+(score>0?'+':'')+score+'/'+threshold+'</span>'+
         '<span class="ind-item" style="color:'+col+'">'+(signal?(signal==='buy'?'▲ ACHAT':'▼ VENTE'):'— Attente')+'</span>';
     }
