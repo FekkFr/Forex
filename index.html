@@ -829,12 +829,12 @@ function rsiSeries(c,n){
 function pivots(c,k,type){
   const res=[];
   for(let i=k;i<c.length-k;i++){
-    let ok=true;
+    let ok=true,left=false,right=false;
     for(let j=1;j<=k&&ok;j++){
-      if(type==='low'&&!(c[i]<c[i-j]&&c[i]<=c[i+j]))ok=false;
-      if(type==='high'&&!(c[i]>c[i-j]&&c[i]>=c[i+j]))ok=false;
+      if(type==='low'){if(c[i]>c[i-j]||c[i]>c[i+j])ok=false;if(c[i]<c[i-j])left=true;if(c[i]<c[i+j])right=true;}
+      else{if(c[i]<c[i-j]||c[i]<c[i+j])ok=false;if(c[i]>c[i-j])left=true;if(c[i]>c[i+j])right=true;}
     }
-    if(ok)res.push(i);
+    if(ok&&left&&right&&(!res.length||i-res[res.length-1]>1))res.push(i);
   }
   return res;
 }
@@ -848,16 +848,22 @@ const STRATS={
     fn(c,p){
       const r=rsiSeries(c,14),k=2,last=c.length-1,price=c[last];
       const lows=pivots(c,k,'low'),highs=pivots(c,k,'high');
-      const fresh=i=>i>=last-k-2; // le pivot vient juste d'être confirmé
+      const fresh=i=>i>=last-k-4; // pivot confirmé il y a peu
       if(lows.length>=2){const b=lows[lows.length-1],a=lows[lows.length-2];
-        if(fresh(b)&&b-a>=4&&b-a<=25&&c[b]<c[a]&&r[b]>r[a]&&r[b]<40&&price>c[b]){
+        if(fresh(b)&&b-a>=3&&b-a<=30&&c[b]<c[a]&&r[b]>r[a]+1&&r[b]<45&&price>=c[b]){
           const sl=Math.round((price-c[b])/p.pip+2);
           return['buy','div. haussi\u00e8re RSI '+r[a].toFixed(0)+'\u2192'+r[b].toFixed(0),sl];}}
       if(highs.length>=2){const b=highs[highs.length-1],a=highs[highs.length-2];
-        if(fresh(b)&&b-a>=4&&b-a<=25&&c[b]>c[a]&&r[b]<r[a]&&r[b]>60&&price<c[b]){
+        if(fresh(b)&&b-a>=3&&b-a<=30&&c[b]>c[a]&&r[b]<r[a]-1&&r[b]>55&&price<=c[b]){
           const sl=Math.round((c[b]-price)/p.pip+2);
           return['sell','div. baissi\u00e8re RSI '+r[a].toFixed(0)+'\u2192'+r[b].toFixed(0),sl];}}
-    },slMult:4,rr:1.8},
+    },
+    info(c,p){
+      const r=rsiSeries(c,14),last=c.length-1,lows=pivots(c,2,'low'),highs=pivots(c,2,'high');
+      const ago=a=>a.length?(last-a[a.length-1])+' bougies':'aucun';
+      const flat=c.slice(-30).filter((v,i,a)=>i&&v===a[i-1]).length;
+      return 'RSI '+r[last].toFixed(0)+' \u00b7 dernier creux : '+ago(lows)+' \u00b7 dernier sommet : '+ago(highs)+(flat>20?' \u00b7 \u26a0\ufe0f prix presque immobile ('+flat+'/29 bougies sans changement)':'');
+        },slMult:4,rr:1.8},
   breakout:{name:'Cassure Donchian',desc:"Achète quand le prix casse le plus haut des 20 dernières minutes (vend sur cassure du plus bas), seulement dans le sens de la tendance EMA 20/40. C'est le principe des « Turtle traders ».",
     fn(c,p){const last=c[c.length-1],prev=c.slice(-21,-1),hi=Math.max(...prev),lo=Math.min(...prev),tr=calcEMA(c,20)-calcEMA(c,40);
       if(last>hi&&tr>0)return['buy','cassure haut 20m'];if(last<lo&&tr<0)return['sell','cassure bas 20m'];},slMult:4,rr:1.8},
@@ -881,7 +887,7 @@ function stratSignal(key,pi){
   const r=S.fn(c,p)||[null,''];
   let sl=st.sl,tp=st.tp;
   if(r[2]){sl=Math.max(6,Math.min(25,r[2]));tp=Math.round(sl*S.rr);}
-  return {side:r[0],why:r[1],sl,tp,atr:st.atr};
+  return {side:r[0],why:r[1],sl,tp,atr:st.atr,info:S.info?S.info(c,p):''};
 }
 function waitText(sg){const left=Math.ceil((sg.need-sg.wait)*sg.sec/60);
   return 'Collecte : '+sg.wait+'/'+sg.need+' bougies de '+(sg.sec<60?sg.sec+' s':'1 min')+' (~'+left+' min restante'+(left>1?'s':'')+')';}
@@ -1045,7 +1051,7 @@ function botTick() {
     if(botCooldown[pi]&&now-botCooldown[pi]<ENTRY_COOLDOWN*1000){show('Pause '+Math.ceil((ENTRY_COOLDOWN*1000-(now-botCooldown[pi]))/1000)+'s');return;}
     const sg=stratSignal(key,pi);
     if(sg.wait!==undefined){show(waitText(sg));return;}
-    if(!sg.side){show(S.name+' — aucun signal · ATR '+sg.atr.toFixed(1)+' pips · SL '+sg.sl+' / TP '+sg.tp);return;}
+    if(!sg.side){show(S.name+' — aucun signal · '+(sg.info||('ATR '+sg.atr.toFixed(1)+' pips · SL '+sg.sl+' / TP '+sg.tp)));return;}
     show((sg.side==='buy'?'▲ ACHAT':'▼ VENTE')+' — '+sg.why);
     botOpenPos(pi,sg.side,S.name+' : '+sg.why,sg.sl,sg.tp);
   });
